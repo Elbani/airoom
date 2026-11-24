@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentSkills, ImageAttachment, PermissionMode, Playbook, Robot, Room } from '@shared/types';
 import { PlaybookEditor } from './ui/PlaybookEditor';
 import { PlaybookPanel } from './ui/PlaybookPanel';
+import { KnowledgeSheet, knowledgeTotals } from './ui/KnowledgeSheet';
 import { Connectors } from './ui/Connectors';
 import { useFleet, type RunState } from './net/useFleet';
 import { API_BASE } from './net/base';
@@ -162,6 +163,13 @@ export default function App() {
     addPlaybookRule,
     dropPlaybookRule,
     stopPlaybookRun,
+    knowledge,
+    knowledgeDoc,
+    setRoomKnowledge,
+    requestKnowledge,
+    openKnowledgeDoc,
+    closeKnowledgeDoc,
+    sendKnowledgeFeedback,
     browserAgents,
     chromeCheck,
     setBrowserAgents,
@@ -375,6 +383,26 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playbookDrafts, draftFor, clearPlaybookDraft]);
   const reading = !!draftFor && !!playbookDrafts[draftFor.sessionId]?.loading;
+  // ---- knowledge ----
+  // What the open agent used from its team's knowledge base. The server
+  // answers with nothing, and reads nothing, unless the room's knowledge
+  // sheet has been switched on in its connections. Asked when a desk opens
+  // and again, a moment after, whenever its transcript grows: only what was
+  // appended is read, and none of it leaves the machine.
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const knSession = selected?.sessionId ?? null;
+  const knRoom = selected?.roomId ?? null;
+  const knSteps = transcript && transcript.sessionId === knSession ? transcript.steps.length : 0;
+  useEffect(() => {
+    if (!knSession || !knRoom || conn !== 'open') return;
+    const t = setTimeout(() => requestKnowledge(knSession, knRoom), knSteps ? 1200 : 0);
+    return () => clearTimeout(t);
+  }, [knSession, knRoom, knSteps, conn, requestKnowledge]);
+  useEffect(() => {
+    setKnowledgeOpen(false);
+    closeKnowledgeDoc();
+  }, [knSession, closeKnowledgeDoc]);
+  const knowledgeOf = knSession ? knowledge[knSession] : undefined;
   /** Jump to anything: ⌘K, or Ctrl+K where there is no ⌘. ⌘J opens the
    *  Needs-you list. Both stay out of text fields' way: a field that wants
    *  those keys keeps them by stopping the event. */
@@ -1061,6 +1089,29 @@ export default function App() {
         {connectedFlash && <div className="toast">✓ Claude connected — your agents are live</div>}
         {reading && <div className="toast">▤ Reading “{draftFor?.title}” into a playbook — this takes a moment…</div>}
 
+        {knowledgeOpen && selected && knowledgeOf && (
+          <>
+            <div className="panel-backdrop" onClick={() => setKnowledgeOpen(false)} />
+            <KnowledgeSheet
+              agentName={selected.name || 'this agent'}
+              events={knowledgeOf.events}
+              canOpen={knowledgeOf.canOpen}
+              doc={knowledgeDoc}
+              onOpenDoc={(docId) => {
+                if (!openKnowledgeDoc(selected.roomId, docId)) raise('Not connected. Try again in a moment.', true);
+              }}
+              onCloseDoc={closeKnowledgeDoc}
+              onFeedback={(docId, helpful) => {
+                if (!sendKnowledgeFeedback(selected.roomId, docId, helpful)) raise('Not connected. Try again in a moment.', true);
+              }}
+              onClose={() => {
+                setKnowledgeOpen(false);
+                closeKnowledgeDoc();
+              }}
+            />
+          </>
+        )}
+
         {editor && (
           <>
             <div className="panel-backdrop" onClick={() => setEditor(null)} />
@@ -1144,6 +1195,12 @@ export default function App() {
               onRefresh={() => listConnectors(connectorsRoom.id, true)}
               onToggle={(name, enabled) => setConnectorEnabled(connectorsRoom.id, name, enabled)}
               onLoaded={(name, loaded) => setConnectorLoaded(connectorsRoom.id, name, loaded)}
+              onKnowledge={(on) => {
+                setRoomKnowledge(connectorsRoom.id, on);
+                // The open desk in that room should follow the switch now,
+                // not the next time it is opened.
+                if (selected && selected.roomId === connectorsRoom.id) setTimeout(() => requestKnowledge(selected.sessionId, selected.roomId), 300);
+              }}
               onAdd={(opts) => addConnector({ roomId: connectorsRoom.id, ...opts })}
               onRemove={(name) => removeConnector(connectorsRoom.id, name)}
               onClose={() => setConnectorsRoom(null)}
@@ -1286,6 +1343,8 @@ export default function App() {
             }}
             playbook={selected?.playbook ?? null}
             onOpenPlaybook={() => selected?.playbook && openPlaybooks(selected.playbook.id)}
+            knowledge={knowledgeOf && knowledgeOf.events.length ? knowledgeTotals(knowledgeOf.events) : null}
+            onOpenKnowledge={() => setKnowledgeOpen(true)}
             onMakePlaybook={() => {
               if (!selected) return;
               if (requestPlaybookDraft(selected.sessionId, selected.roomId)) setDraftFor({ sessionId: selected.sessionId, title: selected.title });

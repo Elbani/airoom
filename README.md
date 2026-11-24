@@ -18,7 +18,10 @@ already writes to `~/.claude/projects`, drives agents through the Claude Agent
 SDK with your own login, and binds to 127.0.0.1 only. It sends no telemetry.
 Apart from Claude's own traffic to Anthropic, and the pages you or your agents
 open in the browser pane, its only outbound request is a version check against
-`airoom.dev/release.json`.
+`airoom.dev/release.json`. One exception is off until you switch it on for a
+room, and then happens only on a click: opening a document from the
+[knowledge sheet](#knowledge-what-an-agent-was-told) asks the knowledge base
+that room's agents already use.
 
 ## Get it
 
@@ -187,6 +190,43 @@ it keeps its own, so the terminal sees exactly what the office does. Status come
 Sign-in for a connector that needs it happens in Claude Code (`/mcp`).
 `server/src/connectors.ts` holds it all; `scripts/connectors-test.ts` proves it.
 
+## Knowledge (what an agent was told)
+
+An agent with a [Cognivio](https://github.com/Elbani/cognivio) connector asks
+its team's knowledge base for context before it works, and writes back what it
+learned. In the chat those calls are single lines among hundreds. With the
+knowledge sheet switched on for a room, a session that has made any gets a
+chip on its panel, `kb 6 +1`: six documents given, one written. The chip opens
+the same calls on their own, oldest first: what it asked, which documents came
+back, what it read, what it wrote. When an agent does something you did not
+expect, "what was it told?" is answered where you are already looking.
+
+- **It is off until you turn it on, per room.** The switch is on the Cognivio
+  connector's own row in the room's Connections, so a room without that
+  connector never sees it. Off, airoom reads no transcript for this, shows
+  nothing and fetches nothing, even if a client asks. The choice is kept in
+  `~/.airoom/connectors.json`.
+
+- **The list is read from disk.** It comes from the session's transcript, the
+  raw records rather than the chat's steps, because a step keeps four thousand
+  characters of a tool's output and a list of documents is longer. Only lines
+  that name a Cognivio tool, or answer one, are parsed. A session still being
+  written is followed from where the last read stopped. A session that never
+  used the knowledge base shows no chip, sheet on or not.
+- **A document opens on a click.** Its text is fetched then, through the
+  room's own Cognivio connector: the address and the key in `.mcp.json` or
+  `~/.claude.json`, so airoom talks only to a server that room's agents
+  already talk to. There are no settings for it. The key does not follow a
+  redirect.
+- **Helpful / Not helpful.** The knowledge base ranks what it hands the next
+  agent by these. A press sends the verdict and nothing about the session.
+- **Without a connector** switched on for the room the list still shows, from
+  the transcript, and the documents are not clickable.
+
+`server/src/knowledge/` holds it: `scan.ts` reads the transcript, `cognivio.ts`
+makes the two calls. `scripts/knowledge-test.ts` proves both, the calls
+against a stand-in server on 127.0.0.1.
+
 ## The browser pane (a page your agents can drive)
 
 The desktop app's rail has a globe. It puts a real browser on the stage, in
@@ -306,6 +346,7 @@ server/src/datasource/               DataSource (read seam); LocalClaudeDataSour
 server/src/parse/sessionParser.ts    JSONL → session model, one record at a time
 server/src/agent/                    AgentController (write seam); SdkClaudeController (Agent SDK),
                                      claudeBin (finding claude)
+server/src/knowledge/                what a session read from and wrote to its team's knowledge base
 server/src/team/                     TeamController + worktrees: a lead, a crew, one lane each
 server/src/browser/                  the browser pane's server half: relay to the shell, site policy, tools
 server/src/release.ts                the version check

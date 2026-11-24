@@ -57,6 +57,11 @@ interface Props {
   /** This agent is a playbook run: which card, and the way to it. */
   playbook?: { id: string; runId: string; name: string } | null;
   onOpenPlaybook?: () => void;
+  /** What this session used from its team's knowledge base: distinct
+   *  documents it was given, and written. Null when it used none, and then
+   *  the panel shows nothing about it. */
+  knowledge?: { given: number; wrote: number } | null;
+  onOpenKnowledge?: () => void;
   /** "Make this a playbook" — read this session into a card. */
   onMakePlaybook?: () => void;
   /** A correction the human chose to keep for future runs of the playbook. */
@@ -547,6 +552,8 @@ export function AgentPanel({
   onOpenTeam,
   playbook,
   onOpenPlaybook,
+  knowledge,
+  onOpenKnowledge,
   onMakePlaybook,
   onRemember,
   onLetGo,
@@ -1305,6 +1312,17 @@ export function AgentPanel({
         {robot && playbook && onOpenPlaybook && (
           <button type="button" className="ap__chip ap__chip--pb" onClick={onOpenPlaybook} title="Open the playbook this run follows">
             ▤ {playbook.name} ▸
+          </button>
+        )}
+        {robot && knowledge && onOpenKnowledge && (
+          <button
+            type="button"
+            className="ap__chip ap__chip--kn"
+            onClick={onOpenKnowledge}
+            title={`Knowledge: this agent was given ${knowledge.given} ${knowledge.given === 1 ? 'document' : 'documents'} from the team’s knowledge base in this session${knowledge.wrote ? ` and wrote ${knowledge.wrote}` : ''}. Open the list.`}
+            aria-label="Knowledge this agent used"
+          >
+            kb {knowledge.given}{knowledge.wrote ? ` +${knowledge.wrote}` : ''} ▸
           </button>
         )}
         <span className="ap__gap" />
