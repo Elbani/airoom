@@ -57,6 +57,11 @@ interface Props {
   /** This agent is a playbook run: which card, and the way to it. */
   playbook?: { id: string; runId: string; name: string } | null;
   onOpenPlaybook?: () => void;
+  /** What this session used from its team's knowledge base: distinct
+   *  documents it was given, and written. Null when it used none, and then
+   *  the panel shows nothing about it. */
+  knowledge?: { given: number; wrote: number; unlisted: number } | null;
+  onOpenKnowledge?: () => void;
   /** "Make this a playbook" — read this session into a card. */
   onMakePlaybook?: () => void;
   /** A correction the human chose to keep for future runs of the playbook. */
@@ -547,6 +552,8 @@ export function AgentPanel({
   onOpenTeam,
   playbook,
   onOpenPlaybook,
+  knowledge,
+  onOpenKnowledge,
   onMakePlaybook,
   onRemember,
   onLetGo,
@@ -1035,6 +1042,18 @@ export function AgentPanel({
   useEffect(() => {
     if (!pending) return;
     const onKey = (e: KeyboardEvent) => {
+      // A sheet open over the panel owns the keyboard: the person is reading
+      // it, not the approval. Its own buttons keep their keys. A key aimed
+      // anywhere else, which includes the Allow button behind the sheet if
+      // focus is on it, does nothing.
+      const sheet = document.querySelector('[role="dialog"][aria-modal="true"]:not(.ap)');
+      if (sheet) {
+        if ((e.key === 'Enter' || e.key === ' ') && !sheet.contains(document.activeElement)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
       if (e.key === 'Enter' && (e.shiftKey || e.metaKey || e.ctrlKey)) return;
       // The gate is a card in the flow, not a modal — the composer stays usable
@@ -1213,7 +1232,10 @@ export function AgentPanel({
     const el = document.activeElement as HTMLElement | null;
     const typing =
       !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
-    if (!typing) allowRef.current?.focus();
+    // Nor from someone reading a sheet over the panel: focus on Allow there
+    // would make their next Enter an approval of something they cannot see.
+    const reading = !!document.querySelector('[role="dialog"][aria-modal="true"]:not(.ap)');
+    if (!typing && !reading) allowRef.current?.focus();
   }, [pending?.requestId]);
 
   return (
@@ -1305,6 +1327,17 @@ export function AgentPanel({
         {robot && playbook && onOpenPlaybook && (
           <button type="button" className="ap__chip ap__chip--pb" onClick={onOpenPlaybook} title="Open the playbook this run follows">
             ▤ {playbook.name} ▸
+          </button>
+        )}
+        {robot && knowledge && onOpenKnowledge && (
+          <button
+            type="button"
+            className="ap__chip ap__chip--kn"
+            onClick={onOpenKnowledge}
+            title={`Knowledge: this agent was given ${knowledge.unlisted ? 'at least ' : ''}${knowledge.given} ${knowledge.given === 1 ? 'document' : 'documents'} from the team’s knowledge base in this session${knowledge.wrote ? ` and wrote ${knowledge.wrote}` : ''}. Open the list.`}
+            aria-label="Knowledge this agent used"
+          >
+            kb {knowledge.given}{knowledge.unlisted ? '+' : ''}{knowledge.wrote ? ` +${knowledge.wrote}` : ''} ▸
           </button>
         )}
         <span className="ap__gap" />

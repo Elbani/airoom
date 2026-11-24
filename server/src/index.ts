@@ -24,7 +24,8 @@ import { FALLBACK_MODELS } from '../../shared/types';
 import { releaseState, startReleaseChecks } from './release';
 import { TeamController } from './team/TeamController';
 import { PlaybookController } from './playbook/PlaybookController';
-import { addProjectServer, ConnectorsService, removeProjectServer, setAdopted, setProjectChoice, setSharedLoaded, sharedLoaded } from './connectors';
+import { sessionKnowledge } from './knowledge/session';
+import { addProjectServer, ConnectorsService, knowledgeHome, removeProjectServer, setAdopted, setKnowledgeOn, setProjectChoice, setSharedLoaded, sharedLoaded } from './connectors';
 import { gitFacts } from './team/worktrees';
 import { assignSkills, buildSkillPrompt, createUserSkill, discoverSkills, sanitizeAgentSkills, skillNamesFor, skillsFor } from './skills';
 import { agentNameFor, setAgentName } from './agentNames';
@@ -799,6 +800,28 @@ wss.on('connection', (ws) => {
         if (!id || !runId) return;
         playbooks.stop(id, runId);
         void broadcastSnapshot();
+      } else if (msg.type === 'knowledge') {
+        // Read from the transcript on disk, and only for a project whose
+        // knowledge sheet is switched on. Nothing is fetched for this.
+        const sessionId = str(msg.sessionId);
+        const roomId = str(msg.roomId);
+        if (!sessionId || !roomId) return;
+        const lanes = teams.laneRooms();
+        send(ws, { v: 1, type: 'knowledge', sessionId, ...(await sessionKnowledge(source, sessionId, roomId, (id) => lanes.get(id)?.homeRoomId)) });
+      } else if (msg.type === 'setKnowledge') {
+        const roomId = str(msg.roomId);
+        if (!roomId || !isAbsolutePath(roomId)) return;
+        // Asked from a lane, it is the project's switch that moves: a lane
+        // has none of its own, and its desks follow the project's.
+        const live = teams.laneRooms().get(roomId)?.homeRoomId;
+        const home = knowledgeHome(roomId, live);
+        const err = setKnowledgeOn(home, msg.on === true);
+        if (err) send(ws, { v: 1, type: 'notice', text: err, isError: true });
+        if (msg.on === true && home !== roomId) knowledgeHome(roomId, live); // now that it is on, remember the lane
+        // Every window showing either room follows. A room not looked at
+        // since the server started has nothing cached to redraw, so the one
+        // who asked is answered directly and the switch does not look dead.
+        for (const id of new Set([home, roomId])) if (!connectors.reannotate(id) && id === roomId) send(ws, { v: 1, type: 'connectors', room: connectors.list(id) });
       } else if (msg.type === 'listConnectors') {
         const roomId = str(msg.roomId);
         if (!roomId || !isAbsolutePath(roomId)) return;

@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { AgentController, RawMcpStatus } from './agent/AgentController';
 import { readJson, writeJsonAtomic } from './jsonFile';
 import type { Connector, RoomConnectors } from '../../shared/types';
+import { isKnowledgeBase } from './knowledge/scan';
 
 /**
  * Connectors: the MCP servers a room's agents can reach, as the office shows
@@ -148,20 +149,21 @@ export function setSharedLoaded(cwd: string, name: string, loaded: boolean): str
 // ---- which shared connectors a room has turned on -----------------------------
 
 interface Adopted {
-  rooms?: Record<string, { on?: string[] }>;
+  rooms?: Record<string, { on?: string[]; knowledge?: boolean }>;
+  /** A team's lane (a worktree's path) to the project it was cut from, kept
+   *  only for projects whose knowledge sheet is on. See knowledgeHome. */
+  lanes?: Record<string, string>;
 }
 
 export function adoptedIn(cwd: string): Set<string> {
   return new Set(readJson<Adopted>(ADOPTED_FILE)?.rooms?.[cwd]?.on ?? []);
 }
 
-export function setAdopted(cwd: string, name: string, on: boolean): string | null {
-  const j = readJson<Adopted>(ADOPTED_FILE) ?? {};
+/** Write one room's choices back, dropping the room when it has none left. */
+function saveRoom(j: Adopted, cwd: string, room: { on?: string[]; knowledge?: boolean }): string | null {
   j.rooms = j.rooms ?? {};
-  const set = new Set(j.rooms[cwd]?.on ?? []);
-  if (on) set.add(name);
-  else set.delete(name);
-  if (set.size) j.rooms[cwd] = { on: [...set] };
+  const next = { ...(room.on?.length ? { on: room.on } : {}), ...(room.knowledge ? { knowledge: true } : {}) };
+  if (Object.keys(next).length) j.rooms[cwd] = next;
   else delete j.rooms[cwd];
   try {
     writeJsonAtomic(ADOPTED_FILE, j);
@@ -169,6 +171,55 @@ export function setAdopted(cwd: string, name: string, on: boolean): string | nul
   } catch (err) {
     return `Could not save the room's connectors: ${String((err as Error).message ?? err)}`;
   }
+}
+
+export function setAdopted(cwd: string, name: string, on: boolean): string | null {
+  const j = readJson<Adopted>(ADOPTED_FILE) ?? {};
+  const set = new Set(j.rooms?.[cwd]?.on ?? []);
+  if (on) set.add(name);
+  else set.delete(name);
+  return saveRoom(j, cwd, { ...j.rooms?.[cwd], on: [...set] });
+}
+
+/**
+ * The knowledge sheet's switch for a room. Off until the person turns it on,
+ * on the knowledge base's own row in the room's connections: with it off
+ * airoom reads no transcript for this and shows nothing about it.
+ */
+export function knowledgeOn(cwd: string): boolean {
+  return readJson<Adopted>(ADOPTED_FILE)?.rooms?.[cwd]?.knowledge === true;
+}
+
+export function setKnowledgeOn(cwd: string, on: boolean): string | null {
+  const j = readJson<Adopted>(ADOPTED_FILE) ?? {};
+  // Off forgets the project's lanes too: nothing about it is kept.
+  if (!on && j.lanes) {
+    for (const [lane, home] of Object.entries(j.lanes)) if (home === cwd) delete j.lanes[lane];
+    if (!Object.keys(j.lanes).length) delete j.lanes;
+  }
+  return saveRoom(j, cwd, { ...j.rooms?.[cwd], knowledge: on });
+}
+
+/**
+ * The room whose switch a room follows. A team's lane is a worktree of a
+ * project and has no switch of its own: it follows the project's. While the
+ * team is live the caller knows the project (`liveHome`). A dismissed team's
+ * desks stay in the office with nothing left to say where they came from, so
+ * for a project whose sheet is on the link is written down the first time it
+ * is seen, and read back after.
+ */
+export function knowledgeHome(cwd: string, liveHome?: string): string {
+  const j = readJson<Adopted>(ADOPTED_FILE) ?? {};
+  if (!liveHome || liveHome === cwd) return j.lanes?.[cwd] ?? cwd;
+  if (j.rooms?.[liveHome]?.knowledge === true && j.lanes?.[cwd] !== liveHome) {
+    j.lanes = { ...j.lanes, [cwd]: liveHome };
+    try {
+      writeJsonAtomic(ADOPTED_FILE, j);
+    } catch {
+      /* the link is a convenience for later; the answer now does not need it */
+    }
+  }
+  return liveHome;
 }
 
 export function projectChoice(cwd: string, name: string): 'enabled' | 'disabled' | 'unset' {
@@ -310,21 +361,26 @@ export class ConnectorsService {
       extra.push({ name, scope: 'user', status: 'disabled', transport, ...(target ? { target } : {}), tools: [], onWall: false, loaded: false });
     }
     const adopted = adoptedIn(cwd);
+    const knowledge = knowledgeOn(knowledgeHome(cwd));
     return [...list, ...extra].map((c) => ({
       ...c,
+      // Only a knowledge base's row carries the switch, so a room without
+      // one never hears of the feature.
+      ...(isKnowledgeBase(c.name) ? { knowledge } : {}),
       loaded: c.status !== 'disabled',
       onWall: c.scope === 'project' || c.scope === 'local' ? c.status !== 'disabled' : adopted.has(c.name) && c.status !== 'disabled',
     }));
   }
 
   /** Re-derive a cached room after a choice changed, without a spawn. */
-  reannotate(cwd: string) {
+  reannotate(cwd: string): boolean {
     const cached = this.rooms.get(cwd);
-    if (!cached) return;
+    if (!cached) return false;
     const base = cached.connectors.filter((c) => c.status !== 'disabled' || (c.scope !== 'project' && c.scope !== 'user'));
     const room: RoomConnectors = { ...cached, connectors: this.withDisabled(cwd, base.map((c) => ({ ...c }))) };
     this.rooms.set(cwd, room);
     this.onRoom(room);
+    return true;
   }
 
   /** A live run reported: replace the cache, tell the clients. */

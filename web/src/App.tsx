@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentSkills, ImageAttachment, PermissionMode, Playbook, Robot, Room } from '@shared/types';
 import { PlaybookEditor } from './ui/PlaybookEditor';
 import { PlaybookPanel } from './ui/PlaybookPanel';
+import { knowledgeTotals } from '@shared/knowledge';
+import { KnowledgeSheet } from './ui/KnowledgeSheet';
 import { Connectors } from './ui/Connectors';
 import { useFleet, type RunState } from './net/useFleet';
 import { API_BASE } from './net/base';
@@ -162,6 +164,9 @@ export default function App() {
     addPlaybookRule,
     dropPlaybookRule,
     stopPlaybookRun,
+    knowledge,
+    setRoomKnowledge,
+    requestKnowledge,
     browserAgents,
     chromeCheck,
     setBrowserAgents,
@@ -375,6 +380,36 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playbookDrafts, draftFor, clearPlaybookDraft]);
   const reading = !!draftFor && !!playbookDrafts[draftFor.sessionId]?.loading;
+  // ---- knowledge ----
+  // What the open agent used from its team's knowledge base. The server
+  // answers with nothing, and reads nothing, unless the project's knowledge
+  // sheet has been switched on in its connections. A desk asks once when it
+  // opens. Only where the answer was "on" does it ask again as the
+  // transcript moves, so a room that never switched this on costs one small
+  // message per desk opened and nothing after.
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const knSession = selected?.sessionId ?? null;
+  const knRoom = selected?.roomId ?? null;
+  const knowledgeOf = knSession ? knowledge[knSession] : undefined;
+  const knOn = !!knowledgeOf?.on;
+  // The newest step, not how many: the transcript is a sliding window, and
+  // its length stops changing once the window is full.
+  const knLatest = transcript && transcript.sessionId === knSession ? (transcript.steps[transcript.steps.length - 1]?.id ?? '') : '';
+  useEffect(() => {
+    if (knSession && knRoom && conn === 'open') requestKnowledge(knSession, knRoom);
+  }, [knSession, knRoom, conn, requestKnowledge]);
+  useEffect(() => {
+    if (!knOn || !knLatest || !knSession || !knRoom || conn !== 'open') return;
+    const t = setTimeout(() => requestKnowledge(knSession, knRoom), 1200);
+    return () => clearTimeout(t);
+  }, [knOn, knLatest, knSession, knRoom, conn, requestKnowledge]);
+  useEffect(() => setKnowledgeOpen(false), [knSession]);
+  // The switch is the project's. A lane's desk names the project it follows.
+  const knHome = useMemo(() => {
+    if (!knRoom) return '';
+    const home = snapshot?.rooms.find((r) => r.id === knRoom)?.lane?.homeRoomId ?? knRoom;
+    return snapshot?.rooms.find((r) => r.id === home)?.name || basename(home);
+  }, [snapshot, knRoom]);
   /** Jump to anything: ⌘K, or Ctrl+K where there is no ⌘. ⌘J opens the
    *  Needs-you list. Both stay out of text fields' way: a field that wants
    *  those keys keeps them by stopping the event. */
@@ -1061,6 +1096,7 @@ export default function App() {
         {connectedFlash && <div className="toast">✓ Claude connected — your agents are live</div>}
         {reading && <div className="toast">▤ Reading “{draftFor?.title}” into a playbook — this takes a moment…</div>}
 
+
         {editor && (
           <>
             <div className="panel-backdrop" onClick={() => setEditor(null)} />
@@ -1134,6 +1170,22 @@ export default function App() {
           </>
         )}
 
+        {knowledgeOpen && selected && knRoom && knowledgeOf?.on && (
+          <>
+            <div className="panel-backdrop kn-backdrop" onClick={() => setKnowledgeOpen(false)} />
+            <KnowledgeSheet
+              agentName={selected.name || 'this agent'}
+              roomShort={knHome}
+              events={knowledgeOf.events}
+              onTurnOff={() => {
+                setRoomKnowledge(knRoom, false);
+                setKnowledgeOpen(false);
+                setTimeout(() => requestKnowledge(selected.sessionId, knRoom), 300);
+              }}
+              onClose={() => setKnowledgeOpen(false)}
+            />
+          </>
+        )}
         {connectorsRoom && (
           <>
             <div className="panel-backdrop" onClick={() => setConnectorsRoom(null)} />
@@ -1144,6 +1196,12 @@ export default function App() {
               onRefresh={() => listConnectors(connectorsRoom.id, true)}
               onToggle={(name, enabled) => setConnectorEnabled(connectorsRoom.id, name, enabled)}
               onLoaded={(name, loaded) => setConnectorLoaded(connectorsRoom.id, name, loaded)}
+              onKnowledge={(on) => {
+                setRoomKnowledge(connectorsRoom.id, on);
+                // The open desk in that room should follow the switch now,
+                // not the next time it is opened.
+                if (selected && knRoom) setTimeout(() => requestKnowledge(selected.sessionId, knRoom), 300);
+              }}
               onAdd={(opts) => addConnector({ roomId: connectorsRoom.id, ...opts })}
               onRemove={(name) => removeConnector(connectorsRoom.id, name)}
               onClose={() => setConnectorsRoom(null)}
@@ -1286,6 +1344,14 @@ export default function App() {
             }}
             playbook={selected?.playbook ?? null}
             onOpenPlaybook={() => selected?.playbook && openPlaybooks(selected.playbook.id)}
+            knowledge={knowledgeOf?.on && knowledgeOf.events.length ? knowledgeTotals(knowledgeOf.events) : null}
+            onOpenKnowledge={() => {
+              // One sheet at a time: the chip can appear while Connections is
+              // still open beside the panel, and a sheet under a sheet looks
+              // like a click that did nothing.
+              setConnectorsRoom(null);
+              setKnowledgeOpen(true);
+            }}
             onMakePlaybook={() => {
               if (!selected) return;
               if (requestPlaybookDraft(selected.sessionId, selected.roomId)) setDraftFor({ sessionId: selected.sessionId, title: selected.title });
